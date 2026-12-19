@@ -1,10 +1,12 @@
 # Mail for your customers
 
+[![Deploy on Alf](https://runalf.com/deploy-button.svg)](https://runalf.com/deploy?url=https://github.com/JoshuaKoeck/alf-mail-oneclick)
+
 Email on your customers' own domains, run by you. Made for web agencies that give every customer a mailbox with their website.
 
 - **One button per customer.** Enter the customer's domain and a first mailbox. The panel creates the domain on the mail server, makes its DKIM key and the mailbox, and shows the login details to send the customer.
 - **DNS, checked for you.** Four records per domain (MX, SPF, DKIM, DMARC), each with a copy button and a live check every 20 seconds. An SPF record the domain already has is merged, not doubled. Optional records let Outlook and Thunderbird find the server by themselves.
-- **More mailboxes in seconds.** *+ Postfach* next to a customer: address, name, done. Passwords are generated; reset one with a click. Extra addresses (kontakt@, bestellung@) land in the same mailbox.
+- **More mailboxes in seconds.** **+ Postfach** next to a customer: address, name, done. Passwords are generated; reset one with a click. Extra addresses (kontakt@, bestellung@) land in the same mailbox.
 - **A link for each customer.** If you like, customers get a page of their own where they add mailboxes and reset passwords, up to a number you set, without access to anything else.
 - **No mail server setup.** Stalwart starts configured: no setup wizard, no port 8080 to open, no CORS switch. The server's TLS certificate comes from Let's Encrypt as soon as its DNS record is there.
 
