@@ -22,6 +22,6 @@ The dedicated IP costs $5 a month. Mail leaves from it, and Alf sets its reverse
 
 ## After deploying
 
-Sign in to the panel with `PANEL_PASSWORD`. Under **Server**: enter the dedicated IP, add one `A` record for the mail server name, and ask Alf for the reverse DNS. Then **+ Neuer Kunde**.
+Sign in to the panel with `PANEL_PASSWORD`. Under **Server** it shows the mail server's IP, which it takes from Alf by itself, and the two steps left: one `A` record for the mail server name, and the reverse DNS, which Alf sets on request. Then **+ Neuer Kunde**.
 
 Customers use their full address to sign in, in the webmail or in any mail app (IMAP 993, SMTP 465, both SSL/TLS, at the mail server name).

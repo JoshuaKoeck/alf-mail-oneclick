@@ -137,3 +137,5 @@ button.x { border: 0; font-size: 22px; line-height: 1; padding: 2px 8px; color: 
   table.records td.value { grid-column: 1 / -1; width: auto; }
   .check-body { padding-left: 0; }
 }
+
+input.readonly { background: #f5f6f8; color: #555; }

@@ -18,7 +18,12 @@ const CFG = {
   webmailUrl: (process.env.WEBMAIL_URL || '').replace(/\/+$/, ''),
   agencyName: process.env.AGENCY_NAME || '',
   publicUrl: (process.env.PANEL_URL || process.env.ALF_PUBLIC_URL || '').replace(/\/+$/, ''),
+  // The mail server's dedicated IP as Alf gives it (MAIL_IP = ${{stalwart.IP}}): empty while it has
+  // none. Anything else (a reference Alf didn't fill in) leaves the IP to be entered in the panel.
+  mailIp: (process.env.MAIL_IP || '').trim(),
 };
+CFG.ipFromAlf = process.env.MAIL_IP !== undefined && (CFG.mailIp === '' || /^(\d{1,3}\.){3}\d{1,3}$/.test(CFG.mailIp));
+if (!CFG.ipFromAlf) CFG.mailIp = '';
 if (!CFG.sessionSecret) CFG.sessionSecret = crypto.randomBytes(32).toString('hex');
 
 const PRIVATE_NETS = ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '100.64.0.0/10', 'fd00::/8'];
@@ -39,7 +44,7 @@ function settings() {
   const s = state.settings;
   return {
     hostname: s.hostname || CFG.mailHostname,
-    ip: s.ip || '',
+    ip: CFG.ipFromAlf ? CFG.mailIp : s.ip || '',
     acmeEmail: s.acmeEmail || '',
     webmailUrl: s.webmailUrl || CFG.webmailUrl,
     agencyName: s.agencyName || CFG.agencyName,
@@ -330,6 +335,7 @@ async function applyServerSetup({ hostname, ip, acmeEmail }) {
     await set('Domain', { destroy: [old.id] }).catch(() => {});
   }
 
+  if (CFG.ipFromAlf) ip = CFG.mailIp;
   Object.assign(state.settings, { hostname, ip: ip || state.settings.ip || '', acmeEmail: acmeEmail || state.settings.acmeEmail || '', setupDone: hostname });
   saveState();
   await maybeEnableServerCert();
@@ -544,7 +550,7 @@ route('GET', '/api/server', async () => {
   const enable = await maybeEnableServerCert().catch((e) => ({ state: 'error', detail: e.message }));
   const host = s.ip ? await checkHost(hostname, s.ip) : { a: await lookup('resolve4', hostname), aOk: false, ptr: [], ptrOk: false };
   const cert = server ? await certificateStatus(hostname, server.id) : { state: 'none' };
-  return { hostname, ip: s.ip, acmeEmail: s.acmeEmail, configured: !!server, host, cert, certEnable: enable, outbound: state.settings.outbound || null, webmailUrl: s.webmailUrl, panelUrl: CFG.publicUrl };
+  return { hostname, ip: s.ip, ipFromAlf: CFG.ipFromAlf, acmeEmail: s.acmeEmail, configured: !!server, host, cert, certEnable: enable, outbound: state.settings.outbound || null, webmailUrl: s.webmailUrl, panelUrl: CFG.publicUrl };
 });
 route('POST', '/api/server', async (req) => {
   const b = await readJson(req);
@@ -563,7 +569,7 @@ route('POST', '/api/settings', async (req) => {
   if (b.agencyName !== undefined) s.agencyName = String(b.agencyName).trim().slice(0, 80);
   if (b.defaultQuotaGb !== undefined) { const q = Number(b.defaultQuotaGb); if (!(q >= 0)) throw new UserError('Speicherplatz in GB, 0 = unbegrenzt.'); s.defaultQuotaGb = q; }
   if (b.defaultMaxMailboxes !== undefined) { const n = Math.floor(Number(b.defaultMaxMailboxes)); if (!(n >= 1)) throw new UserError('Mindestens 1 Postfach.'); s.defaultMaxMailboxes = n; }
-  if (b.ip !== undefined) { const ip = String(b.ip).trim(); if (ip && !/^(\d{1,3}\.){3}\d{1,3}$/.test(ip)) throw new UserError('Die IP-Adresse sieht nicht richtig aus.'); s.ip = ip; }
+  if (b.ip !== undefined && !CFG.ipFromAlf) { const ip = String(b.ip).trim(); if (ip && !/^(\d{1,3}\.){3}\d{1,3}$/.test(ip)) throw new UserError('Die IP-Adresse sieht nicht richtig aus.'); s.ip = ip; }
   saveState();
   return { ok: true, settings: settings() };
 });

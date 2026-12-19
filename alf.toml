@@ -11,11 +11,10 @@ website = "https://stalw.art"
 after = """
 ## Sign in to the panel
 
-Open ${{panel.URL}} and sign in with `PANEL_PASSWORD` (below). The mail server is already set up as `${MAIL_HOSTNAME}`; the panel walks you through the rest under **Server**:
+Open ${{panel.URL}} and sign in with `PANEL_PASSWORD` (below). The mail server is already set up as `${MAIL_HOSTNAME}`, with its dedicated IP; the panel shows the two steps left under **Server**:
 
-1. Find the dedicated IP: the **stalwart** service → Settings → Networking → Dedicated IP. Enter it in the panel.
-2. Add one `A` record at your agency's domain: `${MAIL_HOSTNAME}` → that IP. The panel sees it and gets the TLS certificate by itself.
-3. Ask contact@runalf.com to set the IP's reverse DNS to `${MAIL_HOSTNAME}` (the panel has a button that writes the mail). Gmail and Outlook turn mail away without it.
+1. Add one `A` record at your agency's domain: `${MAIL_HOSTNAME}` → the mail server's IP (the panel shows it, with copy buttons). The panel sees the record and gets the TLS certificate by itself.
+2. Ask contact@runalf.com to set the IP's reverse DNS to `${MAIL_HOSTNAME}` (the panel has a button that writes the mail). Gmail and Outlook turn mail away without it.
 
 ## Each new customer
 
@@ -75,6 +74,7 @@ volumes = [{ name = "data", path = "/data", size = "1GB" }]
 STALWART_URL = "http://stalwart:8080"
 STALWART_ADMIN = "${{stalwart.STALWART_RECOVERY_ADMIN}}"
 MAIL_HOSTNAME = "${MAIL_HOSTNAME}"
+MAIL_IP = "${{stalwart.IP}}"     # the dedicated IP, filled in by Alf (empty until it has one)
 AGENCY_NAME = "${AGENCY_NAME}"
 WEBMAIL_URL = "${{webmail.URL}}"
 PANEL_URL = "${{panel.URL}}"

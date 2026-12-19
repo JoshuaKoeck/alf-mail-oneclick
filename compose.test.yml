@@ -15,6 +15,7 @@ services:
       PANEL_PASSWORD: local-test-panel
       SESSION_SECRET: local-test-session-secret-0123456789
       MAIL_HOSTNAME: mail.agentur-test.de
+      MAIL_IP: 203.0.113.20          # on Alf: ${{stalwart.IP}}
       WEBMAIL_URL: http://localhost:18082
       AGENCY_NAME: Muster Webdesign
       PANEL_URL: http://localhost:18083

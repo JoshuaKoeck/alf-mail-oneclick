@@ -354,21 +354,23 @@ async function viewServer() {
     h('button', { type: 'button', onclick: async (e) => { busy(e.target, true); try { const r = await api('POST', '/api/server/outbound-test'); drawOut(r); if (r.detectedIp && !ipKnown) render(); } catch (err) { outBody.append(errorBox(err)); } finally { busy(e.target, false); } } }, 'Jetzt testen'));
   drawOut(outbound);
 
-  const setupForm = card(s.configured ? 'Name und IP ändern' : 'Mailserver einrichten', form([
+  const setupForm = card(s.configured ? (s.ipFromAlf ? 'Name ändern' : 'Name und IP ändern') : 'Mailserver einrichten', form([
     field('Name des Mailservers', h('input', { name: 'hostname', value: s.hostname, placeholder: 'mail.ihre-agentur.de', required: true }), 'Eine Subdomain Ihrer Agentur. Alle Kunden-Domains zeigen per MX auf diesen Namen.'),
-    field('IP-Adresse des Mailservers', h('input', { name: 'ip', value: s.ip, placeholder: '51.75.1.5' }), 'In Alf: Dienst „stalwart“ → Settings → Networking → Dedicated IP.'),
+    s.ipFromAlf
+      ? field('IP-Adresse des Mailservers', h('input', { value: s.ip || 'noch keine', readonly: true, class: 'readonly' }), 'Kommt von selbst aus Alf (feste IP des Dienstes „stalwart“).')
+      : field('IP-Adresse des Mailservers', h('input', { name: 'ip', value: s.ip, placeholder: '51.75.1.5' }), 'In Alf: Dienst „stalwart“ → Settings → Networking → Dedicated IP.'),
     field('E-Mail für Zertifikats-Hinweise (optional)', h('input', { name: 'acmeEmail', type: 'email', value: s.acmeEmail || '', placeholder: 'technik@ihre-agentur.de' })),
   ], s.configured ? 'Speichern' : 'Einrichten', async (v) => { await api('POST', '/api/server', v); render(); }));
 
   layout('server',
     h('h1', {}, 'Server'),
     card(null, h('ol', { class: 'checks' },
-      item(s.configured ? 'ok' : 'missing', 'Mailserver eingerichtet', s.configured ? h('p', { class: 'mono' }, s.hostname) : h('p', {}, 'Unten Name und IP eintragen.')),
+      item(s.configured ? 'ok' : 'missing', 'Mailserver eingerichtet', s.configured ? h('p', { class: 'mono' }, s.hostname) : h('p', {}, s.ipFromAlf ? 'Unten den Namen eintragen.' : 'Unten Name und IP eintragen.')),
       item(s.host.aOk ? 'ok' : 'missing', 'A-Eintrag für den Server',
         ipKnown ? h('div', {}, h('p', {}, 'Beim Anbieter Ihrer Agentur-Domain eintragen:'),
           h('table', { class: 'records' }, h('tbody', {}, h('tr', {}, h('td', { class: 'mono' }, 'A'), h('td', {}, h('div', { class: 'cell-copy' }, h('span', { class: 'mono' }, s.hostname), copyBtn(s.hostname, '⧉'))), h('td', {}, h('div', { class: 'cell-copy' }, h('span', { class: 'mono' }, s.ip), copyBtn(s.ip, '⧉')))))),
           !s.host.aOk && s.host.a.length ? h('p', { class: 'hint' }, `Zeigt im Moment auf ${s.host.a.join(', ')}.`) : null)
-          : h('p', {}, 'Zuerst die IP-Adresse unten eintragen.')),
+          : h('p', {}, s.ipFromAlf ? 'Der Dienst „stalwart“ hat in Alf noch keine feste IP. Unter Settings → Networking eine holen; das Panel übernimmt sie von selbst.' : 'Zuerst die IP-Adresse unten eintragen.')),
       item(s.cert.state === 'ok' ? 'ok' : s.cert.state === 'error' ? 'error' : 'pending', 'Zertifikat (Let\'s Encrypt)', h('p', {}, certText)),
       item(s.host.ptrOk ? 'ok' : 'missing', 'Reverse DNS (PTR)', s.host.ptrOk ? h('p', {}, `${s.ip} → ${s.hostname}`)
         : h('div', {}, h('p', {}, 'Gmail, Outlook & Co. nehmen ohne ihn kaum Mails an. Alf setzt ihn auf Anfrage.'), ipKnown ? h('a', { class: 'button', href: mailto }, 'Anfrage an Alf schreiben') : null,
