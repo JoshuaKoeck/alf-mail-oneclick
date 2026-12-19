@@ -1,4 +1,4 @@
-# The mail panel: one Node file and three static files, no dependencies.
+# The mail panel: one Node file and four static files, no dependencies.
 FROM node:22-alpine
 WORKDIR /app
 COPY server.js ./

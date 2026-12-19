@@ -127,6 +127,19 @@ dd { margin: 0; }
 .modal-head h2 { margin: 0; }
 button.x { border: 0; font-size: 22px; line-height: 1; padding: 2px 8px; color: var(--muted); }
 
+/* language switch */
+.lang { display: inline-flex; align-items: center; gap: 2px; border: 1px solid var(--line); border-radius: 8px; padding: 2px; background: var(--card); }
+.lang button { border: 0; background: none; padding: 3px 8px; border-radius: 6px; font-size: 12px; font-weight: 600; color: var(--muted); }
+.lang button.on { background: var(--bg); color: var(--ink); }
+.lang.small { border: 0; padding: 0; margin-top: 10px; gap: 4px; }
+.lang.small button { font-weight: 500; border: 1px solid var(--line); }
+.lang.small button.on { border-color: var(--ink); }
+.corner { position: absolute; top: 14px; right: 18px; }
+.grow { flex: 1; }
+/* who may sign in */
+.check-row { display: flex; align-items: center; gap: 8px; padding: 4px 0; cursor: pointer; }
+.check-row input { width: auto; margin: 0; }
+
 @media (max-width: 720px) {
   header.top { gap: 12px; padding: 0 14px; }
   header nav a { padding: 6px 6px; }

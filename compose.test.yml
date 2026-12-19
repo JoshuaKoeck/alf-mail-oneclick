@@ -4,7 +4,7 @@ services:
     build: ./stalwart
     environment:
       STALWART_RECOVERY_ADMIN: admin:local-test-admin-secret
-      STALWART_PUBLIC_URL: http://localhost:18081
+      STALWART_PUBLIC_URL: http://localhost:18082   # JMAP through the webmail's origin (dev/edge.js)
     volumes: [cfg:/etc/stalwart, mail:/var/lib/stalwart]
     ports: ["18081:8080"]
   panel:
@@ -21,5 +21,18 @@ services:
       PANEL_URL: http://localhost:18083
     volumes: [panel:/data]
     ports: ["18083:3000"]
-  # webmail (Bulwark) left out locally: same image and settings as Alf's existing Stalwart template
-volumes: { cfg: {}, mail: {}, panel: {} }
+  webmail:
+    image: ghcr.io/bulwarkmail/webmail:${BULWARK_TAG:-1.23.0}
+    environment:
+      JMAP_SERVER_URL: http://localhost:18082
+      JMAP_INTERNAL_SERVER_URL: http://stalwart:8080
+      APP_NAME: Muster Webdesign Webmail
+      LOGIN_COMPANY_NAME: Muster Webdesign
+      SESSION_SECRET: local-test-webmail-session-secret-0123456789
+    volumes: [webmail:/app/data]
+  edge:
+    image: node:22-alpine
+    command: node /edge.js
+    volumes: [./dev/edge.js:/edge.js:ro]
+    ports: ["18082:80"]
+volumes: { cfg: {}, mail: {}, panel: {}, webmail: {} }

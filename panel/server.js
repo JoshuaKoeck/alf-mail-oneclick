@@ -47,6 +47,7 @@ function settings() {
     ip: CFG.ipFromAlf ? CFG.mailIp : s.ip || '',
     acmeEmail: s.acmeEmail || '',
     webmailUrl: s.webmailUrl || CFG.webmailUrl,
+    panelUrl: s.panelUrl || CFG.publicUrl,
     agencyName: s.agencyName || CFG.agencyName,
     defaultQuotaGb: s.defaultQuotaGb ?? 5,
     defaultMaxMailboxes: s.defaultMaxMailboxes ?? 10,
@@ -59,17 +60,27 @@ function customer(domain) {
 
 // ---------------------------------------------------------------- Stalwart
 
-class UserError extends Error { constructor(msg, status = 400) { super(msg); this.status = status; } }
+// Messages are written in German and looked up in ui/i18n.js for English: {name} is filled in.
+const EN = require('./ui/i18n.js');
+function tr(lang, msg, vars) {
+  let out = (lang === 'en' && EN[msg]) || msg;
+  for (const [k, v] of Object.entries(vars || {})) out = out.split(`{${k}}`).join(String(v));
+  return out;
+}
+function langOf(req) {
+  const x = String(req.headers['x-lang'] || '').toLowerCase();
+  if (x === 'de' || x === 'en') return x;
+  return /^de\b/i.test(String(req.headers['accept-language'] || '')) ? 'de' : 'en';
+}
+class UserError extends Error { constructor(msg, status = 400, vars) { super(msg); this.status = status; this.vars = vars; } }
 
-const STALWART_MESSAGES = [
-  [/Password must be at least (\d+)/i, (m) => `Das Passwort muss mindestens ${m[1]} Zeichen lang sein.`],
-  [/primary key|primaryKeyViolation|already exists|duplicate/i, () => 'Das gibt es schon.'],
-];
-function explain(err) {
-  const d = (err && (err.description || err.type)) || 'Unbekannter Fehler';
-  if (err && err.type === 'objectIsLinked') return 'Das hängt noch an anderen Einträgen und lässt sich so nicht löschen.';
-  for (const [re, f] of STALWART_MESSAGES) { const m = String(d).match(re); if (m) return f(m); }
-  return `Stalwart: ${d}`;
+function stalwartError(err, status = 400) {
+  const d = String((err && (err.description || err.type)) || 'Unbekannter Fehler');
+  if (err && err.type === 'objectIsLinked') return new UserError('Das hängt noch an anderen Einträgen und lässt sich so nicht löschen.', status);
+  const pw = d.match(/Password must be at least (\d+)/i);
+  if (pw) return new UserError('Das Passwort muss mindestens {n} Zeichen lang sein.', status, { n: pw[1] });
+  if (/primary key|primaryKeyViolation|already exists|duplicate/i.test(d)) return new UserError('Das gibt es schon.', status);
+  return new UserError('Stalwart: {detail}', status, { detail: d });
 }
 
 async function jmap(calls) {
@@ -92,10 +103,10 @@ async function jmap(calls) {
     throw new UserError('Der Mailserver antwortet nicht (startet er gerade?). In einer Minute nochmal versuchen.', 503);
   }
   if (res.status === 401) throw new UserError('Der Mailserver lehnt das Panel ab: STALWART_ADMIN stimmt nicht mit STALWART_RECOVERY_ADMIN überein.', 502);
-  if (!res.ok) throw new UserError(`Mailserver-Fehler ${res.status}`, 502);
+  if (!res.ok) throw new UserError('Mailserver-Fehler {status}', 502, { status: res.status });
   const body = await res.json();
   return body.methodResponses.map(([name, args]) => {
-    if (name === 'error') throw new UserError(explain(args), 502);
+    if (name === 'error') throw stalwartError(args, 502);
     return args;
   });
 }
@@ -105,7 +116,7 @@ async function set(type, args) {
   const [r] = await jmap([[`x:${type}/set`, args]]);
   const failed = { ...(r.notCreated || {}), ...(r.notUpdated || {}), ...(r.notDestroyed || {}) };
   const keys = Object.keys(failed);
-  if (keys.length) { const e = new UserError(explain(failed[keys[0]])); e.stalwart = failed[keys[0]]; throw e; }
+  if (keys.length) { const e = stalwartError(failed[keys[0]]); e.stalwart = failed[keys[0]]; throw e; }
   return r;
 }
 async function getAll(type, properties, filter) {
@@ -235,20 +246,20 @@ async function domainRecords(domain, domainId, host) {
     key: 'mx', required: true, type: 'MX', name: domain, value: host, priority: 10,
     status: ours.length ? (others.length ? 'warn' : 'ok') : 'missing',
     found: mx.map((m) => `${m.priority} ${m.exchange}`),
-    hint: ours.length && others.length ? `Die alten MX-Einträge löschen: ${others.map((m) => m.exchange).join(', ')}. Sonst landet ein Teil der Mails beim alten Anbieter.`
-      : !ours.length && others.length ? `Die Domain zeigt noch auf ${others.map((m) => m.exchange).join(', ')}. Diesen Eintrag ersetzen.` : '',
+    hint: ours.length && others.length ? { t: 'Die alten MX-Einträge löschen: {list}. Sonst landet ein Teil der Mails beim alten Anbieter.', v: { list: others.map((m) => m.exchange).join(', ') } }
+      : !ours.length && others.length ? { t: 'Die Domain zeigt noch auf {list}. Diesen Eintrag ersetzen.', v: { list: others.map((m) => m.exchange).join(', ') } } : null,
   }));
 
   // SPF (only one allowed per domain)
   const spfs = (await txt(domain)).filter((t) => /^v=spf1(\s|$)/i.test(t));
   const ip = settings().ip;
   const spfOk = (s) => s.toLowerCase().split(/\s+/).some((t) => ['mx', '+mx', `a:${host}`, `+a:${host}`, `include:${host}`].includes(t) || (ip && t.replace(/^\+/, '') === `ip4:${ip}`));
-  let spf = { key: 'spf', required: true, type: 'TXT', name: domain, value: 'v=spf1 mx -all', status: 'missing', found: spfs, hint: '' };
-  if (spfs.length > 1) Object.assign(spf, { status: 'wrong', hint: 'Es gibt mehrere SPF-Einträge (v=spf1 …), erlaubt ist genau einer. Zu einem zusammenführen.' });
+  let spf = { key: 'spf', required: true, type: 'TXT', name: domain, value: 'v=spf1 mx -all', status: 'missing', found: spfs, hint: null };
+  if (spfs.length > 1) Object.assign(spf, { status: 'wrong', hint: { t: 'Es gibt mehrere SPF-Einträge (v=spf1 …), erlaubt ist genau einer. Zu einem zusammenführen.' } });
   else if (spfs.length === 1 && spfOk(spfs[0])) spf.status = 'ok';
   else if (spfs.length === 1) Object.assign(spf, {
     status: 'wrong', value: spfs[0].replace(/^v=spf1\b/i, 'v=spf1 mx'),
-    hint: 'Es gibt schon einen SPF-Eintrag. Nicht einen zweiten anlegen, sondern den vorhandenen durch diesen Wert ersetzen (er bekommt nur „mx“ dazu).',
+    hint: { t: 'Es gibt schon einen SPF-Eintrag. Nicht einen zweiten anlegen, sondern den vorhandenen durch diesen Wert ersetzen (er bekommt nur „mx“ dazu).' },
   });
   out.push(rec(spf));
 
@@ -256,12 +267,12 @@ async function domainRecords(domain, domainId, host) {
   const keys = await dkimRecords(domainId);
   const rsa = keys.find((k) => k.value.includes('k=rsa')) || keys[0];
   if (!rsa) {
-    out.push(rec({ key: 'dkim', required: true, type: 'TXT', name: `…._domainkey.${domain}`, value: '', status: 'pending', found: [], hint: 'Der Schlüssel wird gerade erzeugt. Gleich nochmal laden.' }));
+    out.push(rec({ key: 'dkim', required: true, type: 'TXT', name: `…._domainkey.${domain}`, value: '', status: 'pending', found: [], hint: { t: 'Der Schlüssel wird gerade erzeugt. Gleich nochmal laden.' } }));
   } else {
     const name = `${rsa.selector}._domainkey.${domain}`;
     const found = await txt(name);
     const ok = found.some((t) => t.replace(/\s+/g, '').includes(`p=${rsa.publicKey}`));
-    out.push(rec({ key: 'dkim', required: true, type: 'TXT', name, value: rsa.value, status: ok ? 'ok' : found.length ? 'wrong' : 'missing', found, hint: '' }));
+    out.push(rec({ key: 'dkim', required: true, type: 'TXT', name, value: rsa.value, status: ok ? 'ok' : found.length ? 'wrong' : 'missing', found, hint: null }));
   }
 
   // DMARC
@@ -269,7 +280,7 @@ async function domainRecords(domain, domainId, host) {
   out.push(rec({
     key: 'dmarc', required: true, type: 'TXT', name: `_dmarc.${domain}`, value: 'v=DMARC1; p=quarantine; adkim=r; aspf=r',
     status: dmarcs.length === 1 ? 'ok' : dmarcs.length > 1 ? 'wrong' : 'missing', found: dmarcs,
-    hint: dmarcs.length > 1 ? 'Es gibt mehrere DMARC-Einträge, erlaubt ist genau einer.' : dmarcs.length === 1 ? 'Ein DMARC-Eintrag ist schon da, der bleibt.' : '',
+    hint: dmarcs.length > 1 ? { t: 'Es gibt mehrere DMARC-Einträge, erlaubt ist genau einer.' } : dmarcs.length === 1 ? { t: 'Ein DMARC-Eintrag ist schon da, der bleibt.' } : null,
   }));
 
   // Optional: Mail-Programme finden den Server von allein
@@ -277,13 +288,13 @@ async function domainRecords(domain, domainId, host) {
     const name = `${sub}.${domain}`;
     const [cn, a] = await Promise.all([lookup('resolveCname', name), lookup('resolve4', name)]);
     const ok = cn.map(norm).includes(host) || (ip && a.includes(ip));
-    out.push(rec({ key: sub, required: false, type: 'CNAME', name, value: host, status: ok ? 'ok' : 'missing', found: cn.map(norm), hint: '' }));
+    out.push(rec({ key: sub, required: false, type: 'CNAME', name, value: host, status: ok ? 'ok' : 'missing', found: cn.map(norm), hint: null }));
   }
   for (const [srv, port] of [['_imaps._tcp', 993], ['_submissions._tcp', 465]]) {
     const name = `${srv}.${domain}`;
     const found = await lookup('resolveSrv', name);
     const ok = found.some((s) => norm(s.name) === host && s.port === port);
-    out.push(rec({ key: srv, required: false, type: 'SRV', name, value: `0 1 ${port} ${host}`, srvTarget: host, srvPort: port, priority: 0, status: ok ? 'ok' : 'missing', found: found.map((s) => `${s.priority} ${s.weight} ${s.port} ${norm(s.name)}`), hint: '' }));
+    out.push(rec({ key: srv, required: false, type: 'SRV', name, value: `0 1 ${port} ${host}`, srvTarget: host, srvPort: port, priority: 0, status: ok ? 'ok' : 'missing', found: found.map((s) => `${s.priority} ${s.weight} ${s.port} ${norm(s.name)}`), hint: null }));
   }
   return out;
 }
@@ -382,7 +393,7 @@ async function outboundTest() {
   const res = await fetch(`${CFG.stalwartUrl}/api/live/delivery/gmail.com?timeout=12`, {
     headers: { Authorization: 'Basic ' + Buffer.from(CFG.stalwartAdmin).toString('base64') }, signal: ctrl,
   });
-  if (!res.ok) throw new UserError(`Test nicht möglich (${res.status})`, 502);
+  if (!res.ok) throw new UserError('Test nicht möglich ({status})', 502, { status: res.status });
   let text = '';
   const reader = res.body.getReader();
   const dec = new TextDecoder();
@@ -402,7 +413,7 @@ async function outboundTest() {
   const connected = types.some((t) => ['connectionSuccess', 'readGreetingSuccess', 'ehloSuccess', 'startTlsSuccess', 'rcptToSuccess', 'quitCompleted'].includes(t));
   const refused = events.filter((e) => /connectionError/i.test(e.type)).map((e) => e.reason);
   const ipMatch = JSON.stringify(events).match(/\[(\d{1,3}(?:\.\d{1,3}){3})\]/);
-  const result = { ok: connected, at: new Date().toISOString(), detectedIp: ipMatch ? ipMatch[1] : null, detail: connected ? '' : (refused[0] || 'Keine Verbindung zu Gmail auf Port 25.') };
+  const result = { ok: connected, at: new Date().toISOString(), detectedIp: ipMatch ? ipMatch[1] : null, detail: connected ? '' : (refused[0] || '') };
   state.settings.outbound = result;
   if (result.detectedIp && !state.settings.ip) state.settings.ip = result.detectedIp;
   saveState();
@@ -414,37 +425,20 @@ async function outboundTest() {
 function clientSettings(host) {
   return { imap: { host, port: 993, security: 'SSL/TLS' }, smtp: { host, port: 465, security: 'SSL/TLS' } };
 }
-function handoffText({ email, password, webmailUrl, host, agencyName }) {
-  return [
-    `Ihr E-Mail-Postfach ${email} ist eingerichtet.`,
-    '',
-    `E-Mail-Adresse: ${email}`,
-    password ? `Passwort: ${password}` : null,
-    '',
-    webmailUrl ? `Im Browser: ${webmailUrl}` : null,
-    '',
-    'In Outlook, Apple Mail, Thunderbird oder auf dem Handy:',
-    `  Posteingang (IMAP): ${host}, Port 993, SSL/TLS`,
-    `  Postausgang (SMTP): ${host}, Port 465, SSL/TLS`,
-    `  Benutzername: ${email} (die ganze Adresse)`,
-    '',
-    agencyName ? `Bei Fragen melden Sie sich gern bei ${agencyName}.` : null,
-  ].filter((l) => l !== null).join('\n').replace(/\n{3,}/g, '\n\n');
-}
 
 // ---------------------------------------------------------------- operations shared by panel and portal
 
-async function createMailbox(domainObj, { local, displayName, password, quotaGb }) {
+async function createMailbox(domainObj, { local, displayName, password, quotaGb }, lang = 'de') {
   local = normLocal(local);
   const pw = checkPassword(password);
   const q = quotaGb === undefined || quotaGb === null || quotaGb === '' ? settings().defaultQuotaGb : Number(quotaGb);
   if (!(q >= 0 && q <= 10000)) throw new UserError('Der Speicherplatz muss eine Zahl in GB sein (0 = unbegrenzt).');
   const r = await set('Account', { create: { u: {
     '@type': 'User', name: local, domainId: domainObj.id, description: (displayName || '').trim() || null,
-    credentials: { 0: { '@type': 'Password', secret: pw } }, locale: 'de-DE',
+    credentials: { 0: { '@type': 'Password', secret: pw } }, locale: lang === 'en' ? 'en-US' : 'de-DE',
     ...(q > 0 ? { quotas: { maxDiskQuota: Math.round(q * GB) } } : {}),
   } } }).catch((e) => {
-    if (e.stalwart && /primary|exist|duplicate/i.test(JSON.stringify(e.stalwart))) throw new UserError(`${local}@${domainObj.name} gibt es schon.`);
+    if (e.stalwart && /primary|exist|duplicate/i.test(JSON.stringify(e.stalwart))) throw new UserError('{email} gibt es schon.', 400, { email: `${local}@${domainObj.name}` });
     throw e;
   });
   return { id: r.created.u.id, email: `${local}@${domainObj.name}`, password: pw };
@@ -463,22 +457,47 @@ async function resetPassword(domainObj, id, password) {
 
 // ---------------------------------------------------------------- HTTP plumbing
 
-const sessions = {
-  make() { const exp = Date.now() + 12 * 3600e3; return `${exp}.${hmac(String(exp))}`; },
-  ok(v) { if (!v) return false; const [exp, sig] = v.split('.'); return Number(exp) > Date.now() && safeEq(sig, hmac(exp)); },
-};
 function hmac(s) { return crypto.createHmac('sha256', CFG.sessionSecret).update(s).digest('base64url'); }
 function safeEq(a, b) { const x = Buffer.from(String(a || '')), y = Buffer.from(String(b || '')); return x.length === y.length && crypto.timingSafeEqual(x, y); }
 function cookies(req) { return Object.fromEntries((req.headers.cookie || '').split(';').map((c) => c.trim().split('=')).filter((p) => p[0]).map(([k, ...v]) => [k, decodeURIComponent(v.join('='))])); }
 // Alf's proxy appends the caller's address: the last entry is the one a client can't forge.
 function clientIp(req) { return String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',').pop().trim(); }
-const attempts = new Map();
-function throttle(key, max = 10, windowMs = 15 * 60e3) {
-  const now = Date.now();
-  const a = (attempts.get(key) || []).filter((t) => now - t < windowMs);
-  if (a.length >= max) throw new UserError('Zu viele Versuche. Bitte in ein paar Minuten nochmal.', 429);
-  a.push(now); attempts.set(key, a);
+function isHttps(req) { return String(req.headers['x-forwarded-proto'] || '').split(',').pop().trim() === 'https' || CFG.publicUrl.startsWith('https'); }
+function cookie(req, name, value, maxAge) {
+  return `${name}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${isHttps(req) ? '; Secure' : ''}`;
 }
+
+// The agency's session: "exp.sig".
+const sessions = {
+  make() { const exp = Date.now() + 12 * 3600e3; return `${exp}.${hmac(String(exp))}`; },
+  ok(v) { if (!v) return false; const [exp, sig] = v.split('.'); return Number(exp) > Date.now() && safeEq(sig, hmac(exp)); },
+};
+// A customer's session: one mailbox of one domain. The epoch is the domain's: raising it
+// (access turned off, who may manage changed, a manager's password reset) ends every session.
+const kundeSessions = {
+  make(domain, accountId, epoch) {
+    const body = [Buffer.from(domain).toString('base64url'), accountId, epoch, Date.now() + 8 * 3600e3].join('.');
+    return `${body}.${hmac('k.' + body)}`;
+  },
+  parse(v) {
+    const parts = String(v || '').split('.');
+    if (parts.length !== 5) return null;
+    const [d, accountId, epoch, exp, sig] = parts;
+    if (!safeEq(sig, hmac('k.' + parts.slice(0, 4).join('.'))) || !(Number(exp) > Date.now())) return null;
+    return { domain: Buffer.from(d, 'base64url').toString(), accountId, epoch: Number(epoch) };
+  },
+};
+
+// Failed sign-ins per key (an address, an IP) in the last 15 minutes. Successful ones don't count.
+const attempts = new Map();
+const WINDOW = 15 * 60e3;
+function throttle(key, max = 10) {
+  const a = (attempts.get(key) || []).filter((x) => Date.now() - x < WINDOW);
+  if (a.length) attempts.set(key, a); else attempts.delete(key);
+  if (a.length >= max) throw new UserError('Zu viele Versuche. Bitte in ein paar Minuten nochmal.', 429);
+}
+function failed(...keys) { for (const k of keys) attempts.set(k, [...(attempts.get(k) || []), Date.now()]); }
+setInterval(() => { for (const [k, a] of attempts) if (!a.some((x) => Date.now() - x < WINDOW)) attempts.delete(k); }, WINDOW).unref();
 
 function send(res, status, body, headers = {}) {
   const isJson = typeof body !== 'string' && !Buffer.isBuffer(body);
@@ -501,27 +520,91 @@ async function readJson(req) {
 
 const UI_DIR = path.join(__dirname, 'ui');
 const UI = {};
-for (const f of ['index.html', 'app.js', 'style.css']) UI[f] = fs.readFileSync(path.join(UI_DIR, f));
+for (const f of ['index.html', 'app.js', 'i18n.js', 'style.css']) UI[f] = fs.readFileSync(path.join(UI_DIR, f));
 const TYPES = { html: 'text/html; charset=utf-8', js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8' };
 const CSP = "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+
+// ---------------------------------------------------------------- customer access (Kunden-Zugang)
+//
+// A customer signs in at <panel>/kunden with one of their own mailboxes, one the agency marked as
+// allowed to manage the domain. They see only that domain: add mailboxes up to the agreed number,
+// set new passwords. Nothing for them to keep but their own mail password.
+
+function portalOf(domain) { const c = state.customers[domain]; return c && c.portal ? c : null; }
+const portalUrl = () => `${settings().panelUrl}/kunden`;
+async function defaultManagers(domainObj) {
+  const mbs = await listMailboxes(domainObj.id);
+  const first = mbs.find((m) => m.name === 'info') || mbs[0];
+  return first ? [first.id] : [];
+}
+async function ensureManagers(domainObj, c) {
+  if (!Array.isArray(c.managers)) { c.managers = await defaultManagers(domainObj); saveState(); }
+  return c.managers;
+}
+function endPortalSessions(c) { c.epoch = (c.epoch || 0) + 1; saveState(); }
+// Links from before (/k/<token>) gave access to anyone holding them: they turn into a sign-in.
+for (const c of Object.values(state.customers)) {
+  if (c.portalToken) { delete c.portalToken; c.portal = true; endPortalSessions(c); }
+}
+
+// The mail server says whether the password is right. The panel reaches it from an allowed address,
+// so the mail server never bans it: the panel counts failed attempts itself (throttle).
+async function mailboxPasswordOk(email, password) {
+  if (!password) return false;
+  try {
+    const r = await fetch(CFG.stalwartUrl + '/jmap/session', {
+      headers: { Authorization: 'Basic ' + Buffer.from(`${email}:${password}`).toString('base64') },
+      redirect: 'manual', signal: AbortSignal.timeout(10000),
+    });
+    return r.status === 200;
+  } catch { throw new UserError('Der Mailserver antwortet nicht (startet er gerade?). In einer Minute nochmal versuchen.', 503); }
+}
+
+async function kundeSession(req) {
+  const k = kundeSessions.parse(cookies(req).k);
+  const c = k && portalOf(k.domain);
+  if (!c || (c.epoch || 0) !== k.epoch || !Array.isArray(c.managers) || !c.managers.includes(k.accountId)) throw new UserError('Bitte anmelden.', 401);
+  return { domainObj: await findDomain(k.domain), c, accountId: k.accountId };
+}
+
+async function portalInfo(domain) {
+  const c = state.customers[domain] || {};
+  const d = await findDomain(domain);
+  return { enabled: !!c.portal, url: portalUrl(), managers: c.portal ? await ensureManagers(d, c) : (c.managers || []) };
+}
+
+// ---------------------------------------------------------------- addresses of the panel and the webmail
+
+// Where Alf's custom domains point (docs: runalf.com/docs/domains). Only named when the panel runs on Alf.
+const alfTarget = () => { try { return new URL(CFG.publicUrl).hostname.endsWith('.smartalfred.com') ? 'domains.smartalfred.com' : ''; } catch { return ''; } };
+async function checkAddress(url, kind) {
+  if (!url) return { state: 'none' };
+  try {
+    const r = await fetch(url.replace(/\/+$/, '') + (kind === 'panel' ? '/healthz' : '/'), { redirect: 'manual', signal: AbortSignal.timeout(6000) });
+    if (kind === 'panel') { const j = await r.json().catch(() => null); return { state: j && j.app === 'alf-mail-panel' ? 'ok' : 'wrong' }; }
+    return { state: r.status < 500 ? 'ok' : 'error' };
+  } catch (e) { return { state: 'missing', detail: String((e.cause && e.cause.code) || e.name || '') }; }
+}
 
 // ---------------------------------------------------------------- routes
 
 const routes = [];
 const route = (method, pattern, handler, opts = {}) => routes.push({ method, re: new RegExp('^' + pattern.replace(/:(\w+)/g, '(?<$1>[^/]+)') + '$'), handler, ...opts });
 
-route('GET', '/healthz', async () => ({ ok: true }), { open: true });
+route('GET', '/healthz', async () => ({ ok: true, app: 'alf-mail-panel' }), { open: true });
 
 route('POST', '/api/login', async (req) => {
-  throttle('login:' + clientIp(req));
+  const key = 'login:' + clientIp(req);
+  throttle(key);
   const { password } = await readJson(req);
   if (!CFG.panelPassword) throw new UserError('PANEL_PASSWORD ist nicht gesetzt.', 500);
   if (!safeEq(crypto.createHash('sha256').update(String(password || '')).digest('hex'), crypto.createHash('sha256').update(CFG.panelPassword).digest('hex'))) {
+    failed(key);
     throw new UserError('Falsches Passwort.', 401);
   }
-  return { body: { ok: true }, headers: { 'Set-Cookie': `s=${sessions.make()}; Path=/; HttpOnly; SameSite=Strict; Max-Age=43200${CFG.publicUrl.startsWith('https') ? '; Secure' : ''}` } };
+  return { body: { ok: true }, headers: { 'Set-Cookie': cookie(req, 's', sessions.make(), 43200) } };
 }, { open: true });
-route('POST', '/api/logout', async () => ({ body: { ok: true }, headers: { 'Set-Cookie': 's=; Path=/; Max-Age=0' } }));
+route('POST', '/api/logout', async (req) => ({ body: { ok: true }, headers: { 'Set-Cookie': cookie(req, 's', '', 0) } }), { open: true });
 
 route('GET', '/api/overview', async () => {
   const s = settings();
@@ -533,9 +616,9 @@ route('GET', '/api/overview', async () => {
     domains = d.customers.map((x) => ({
       id: x.id, name: x.name, customerName: x.description || '',
       mailboxes: mailboxes.filter((m) => m.domainId === x.id && (m['@type'] || 'User') === 'User').length,
-      portal: !!(state.customers[x.name] && state.customers[x.name].portalToken),
+      portal: !!portalOf(x.name),
     })).sort((a, b) => (a.customerName || a.name).localeCompare(b.customerName || b.name, 'de'));
-  } catch (e) { stalwart = { ok: false, error: e.message }; }
+  } catch (e) { stalwart = { ok: false, error: e.message, vars: e.vars }; }
   return { settings: { ...s, outbound: state.settings.outbound || null }, stalwart, server, domains };
 });
 
@@ -547,10 +630,22 @@ route('GET', '/api/server', async () => {
     s = settings(); ({ serverHost, server } = await listDomains());
   }
   const hostname = serverHost || s.hostname;
-  const enable = await maybeEnableServerCert().catch((e) => ({ state: 'error', detail: e.message }));
-  const host = s.ip ? await checkHost(hostname, s.ip) : { a: await lookup('resolve4', hostname), aOk: false, ptr: [], ptrOk: false };
-  const cert = server ? await certificateStatus(hostname, server.id) : { state: 'none' };
-  return { hostname, ip: s.ip, ipFromAlf: CFG.ipFromAlf, acmeEmail: s.acmeEmail, configured: !!server, host, cert, certEnable: enable, outbound: state.settings.outbound || null, webmailUrl: s.webmailUrl, panelUrl: CFG.publicUrl };
+  const [enable, host, cert, webmail, panel] = await Promise.all([
+    maybeEnableServerCert().catch((e) => ({ state: 'error', detail: e.message })),
+    s.ip ? checkHost(hostname, s.ip) : lookup('resolve4', hostname).then((a) => ({ a, aOk: false, ptr: [], ptrOk: false })),
+    server ? certificateStatus(hostname, server.id) : { state: 'none' },
+    checkAddress(s.webmailUrl, 'webmail'),
+    checkAddress(s.panelUrl, 'panel'),
+  ]);
+  return {
+    hostname, ip: s.ip, ipFromAlf: CFG.ipFromAlf, acmeEmail: s.acmeEmail, configured: !!server, host, cert, certEnable: enable,
+    outbound: state.settings.outbound || null, webmailUrl: s.webmailUrl, panelUrl: s.panelUrl,
+    addresses: {
+      cnameTarget: alfTarget(),
+      webmail: { url: s.webmailUrl, alfUrl: CFG.webmailUrl, custom: !!s.webmailUrl && s.webmailUrl !== CFG.webmailUrl, ...webmail },
+      panel: { url: s.panelUrl, alfUrl: CFG.publicUrl, custom: !!s.panelUrl && s.panelUrl !== CFG.publicUrl, ...panel },
+    },
+  };
 });
 route('POST', '/api/server', async (req) => {
   const b = await readJson(req);
@@ -558,14 +653,16 @@ route('POST', '/api/server', async (req) => {
   return { ok: true };
 });
 route('POST', '/api/server/outbound-test', async () => outboundTest());
+function httpsUrl(v, msg) {
+  const u = String(v).trim().replace(/\/+$/, '');
+  if (u && !/^https:\/\/[^\s/]+$/.test(u)) throw new UserError(msg);
+  return u;
+}
 route('POST', '/api/settings', async (req) => {
   const b = await readJson(req);
   const s = state.settings;
-  if (b.webmailUrl !== undefined) {
-    const u = String(b.webmailUrl).trim().replace(/\/+$/, '');
-    if (u && !/^https:\/\/[^\s/]+/.test(u)) throw new UserError('Die Webmail-Adresse muss mit https:// anfangen.');
-    s.webmailUrl = u;
-  }
+  if (b.webmailUrl !== undefined) s.webmailUrl = httpsUrl(b.webmailUrl, 'Die Webmail-Adresse muss mit https:// anfangen, ohne Pfad dahinter.');
+  if (b.panelUrl !== undefined) s.panelUrl = httpsUrl(b.panelUrl, 'Die Panel-Adresse muss mit https:// anfangen, ohne Pfad dahinter.');
   if (b.agencyName !== undefined) s.agencyName = String(b.agencyName).trim().slice(0, 80);
   if (b.defaultQuotaGb !== undefined) { const q = Number(b.defaultQuotaGb); if (!(q >= 0)) throw new UserError('Speicherplatz in GB, 0 = unbegrenzt.'); s.defaultQuotaGb = q; }
   if (b.defaultMaxMailboxes !== undefined) { const n = Math.floor(Number(b.defaultMaxMailboxes)); if (!(n >= 1)) throw new UserError('Mindestens 1 Postfach.'); s.defaultMaxMailboxes = n; }
@@ -581,7 +678,7 @@ route('POST', '/api/domains', async (req) => {
   const { serverHost, customers } = await listDomains();
   if (!serverHost) throw new UserError('Zuerst den Mailserver einrichten (Server).');
   if (name === serverHost) throw new UserError('Das ist der Name des Mailservers selbst.');
-  if (customers.some((d) => d.name === name)) throw new UserError(`${name} ist schon angelegt.`);
+  if (customers.some((d) => d.name === name)) throw new UserError('{domain} ist schon angelegt.', 400, { domain: name });
   const local = b.mailbox ? normLocal(b.mailbox) : 'info';
   const r = await set('Domain', { create: { d: {
     name, description: String(b.customerName || '').trim().slice(0, 120) || null,
@@ -589,9 +686,9 @@ route('POST', '/api/domains', async (req) => {
     dkimManagement: { '@type': 'Automatic', algorithms: { Dkim1RsaSha256: true } },
   } } });
   const domainObj = { id: r.created.d.id, name };
-  customer(name).maxMailboxes = settings().defaultMaxMailboxes;
+  state.customers[name] = { maxMailboxes: settings().defaultMaxMailboxes };
   saveState();
-  const mb = await createMailbox(domainObj, { local, displayName: b.displayName, password: b.password });
+  const mb = await createMailbox(domainObj, { local, displayName: b.displayName, password: b.password }, langOf(req));
   return { domain: name, mailbox: mb };
 });
 
@@ -602,8 +699,7 @@ route('GET', '/api/domains/:name', async (req, p) => {
   const c = state.customers[d.name] || {};
   return {
     id: d.id, name: d.name, customerName: d.description || '', mailboxes: await listMailboxes(d.id),
-    maxMailboxes: c.maxMailboxes || s.defaultMaxMailboxes,
-    portalUrl: c.portalToken ? `${CFG.publicUrl}/k/${c.portalToken}` : null,
+    maxMailboxes: c.maxMailboxes || s.defaultMaxMailboxes, portal: await portalInfo(d.name),
     webmailUrl: s.webmailUrl, host, client: clientSettings(host), agencyName: s.agencyName,
   };
 });
@@ -624,7 +720,7 @@ route('GET', '/api/domains/:name/zone', async (req, p) => {
       : r.type === 'TXT' ? `${r.name}. 3600 IN TXT ${q(r.value)}`
         : r.type === 'CNAME' ? `${r.name}. 3600 IN CNAME ${r.value}.`
           : `${r.name}. 3600 IN SRV 0 1 ${r.srvPort} ${r.srvTarget}.`);
-  return { body: `; Mail-Einträge für ${d.name}\n` + lines.join('\n') + '\n', headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Content-Disposition': `attachment; filename="${d.name}.zone.txt"` } };
+  return { body: `; ${tr(langOf(req), 'Mail-Einträge für {domain}', { domain: d.name })}\n` + lines.join('\n') + '\n', headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Content-Disposition': `attachment; filename="${d.name}.zone.txt"` } };
 });
 route('PATCH', '/api/domains/:name', async (req, p) => {
   const d = await findDomain(p.name);
@@ -649,12 +745,15 @@ route('DELETE', '/api/domains/:name', async (req, p) => {
 route('POST', '/api/domains/:name/mailboxes', async (req, p) => {
   const d = await findDomain(p.name);
   const b = await readJson(req);
-  return createMailbox(d, b);
+  return createMailbox(d, b, langOf(req));
 });
 route('POST', '/api/domains/:name/mailboxes/:id/password', async (req, p) => {
   const d = await findDomain(p.name);
   const b = await readJson(req);
-  return resetPassword(d, p.id, b.password);
+  const r = await resetPassword(d, p.id, b.password);
+  const c = state.customers[d.name];
+  if (c && Array.isArray(c.managers) && c.managers.includes(p.id)) endPortalSessions(c);
+  return r;
 });
 route('PATCH', '/api/domains/:name/mailboxes/:id', async (req, p) => {
   const d = await findDomain(p.name);
@@ -676,52 +775,84 @@ route('DELETE', '/api/domains/:name/mailboxes/:id', async (req, p) => {
   const b = await readJson(req);
   if (b.confirm !== m.email) throw new UserError('Zum Löschen die Adresse genau so eintippen.');
   await set('Account', { destroy: [p.id] });
+  const c = state.customers[d.name];
+  if (c && Array.isArray(c.managers) && c.managers.includes(p.id)) { c.managers = c.managers.filter((x) => x !== p.id); endPortalSessions(c); }
   return { ok: true };
 });
+// Customer access: on or off, and which mailboxes may sign in to manage the domain.
 route('POST', '/api/domains/:name/portal', async (req, p) => {
   const d = await findDomain(p.name);
   const b = await readJson(req);
   const c = customer(d.name);
-  if (b.enable === false) delete c.portalToken; else c.portalToken = crypto.randomBytes(24).toString('base64url');
-  saveState();
-  return { portalUrl: c.portalToken ? `${CFG.publicUrl}/k/${c.portalToken}` : null };
+  if (b.enable === false) c.portal = false;
+  if (b.enable === true) { c.portal = true; if (!Array.isArray(c.managers) || !c.managers.length) c.managers = await defaultManagers(d); }
+  if (Array.isArray(b.managers)) {
+    const ids = new Set((await listMailboxes(d.id)).map((m) => m.id));
+    c.managers = b.managers.filter((id) => ids.has(id));
+  }
+  endPortalSessions(c);
+  return portalInfo(d.name);
 });
 
-// ---- Kunden-Zugang: one domain, by a secret link, without the panel password
+// ---- the customer's side
 
-async function portalDomain(req, token) {
-  throttle('portal:' + clientIp(req), 120, 60e3);
-  const entry = Object.entries(state.customers).find(([, c]) => c.portalToken && safeEq(c.portalToken, token));
-  if (!entry) { throttle('portal-miss:' + clientIp(req), 20); throw new UserError('Dieser Link gilt nicht (mehr). Bitte bei Ihrer Agentur nachfragen.', 404); }
-  return { domainObj: await findDomain(entry[0]), meta: entry[1] };
-}
-route('GET', '/api/portal/:token', async (req, p) => {
-  const { domainObj, meta } = await portalDomain(req, p.token);
+route('POST', '/api/kunde/login', async (req) => {
+  const b = await readJson(req);
+  const email = String(b.email || '').trim().toLowerCase();
+  const keys = ['kunde-login:' + clientIp(req), 'kunde-login:' + email];
+  throttle(keys[0]);
+  throttle(keys[1], 8);
+  const at = email.lastIndexOf('@');
+  // The password first: a stranger learns nothing about which addresses or domains exist.
+  if (at < 1 || !(await mailboxPasswordOk(email, String(b.password || '')))) { failed(...keys); throw new UserError('E-Mail-Adresse oder Passwort stimmt nicht.', 401); }
+  const domain = email.slice(at + 1), local = email.slice(0, at);
+  const c = portalOf(domain);
+  const domainObj = c && (await findDomain(domain).catch(() => null));
+  const m = domainObj && (await listMailboxes(domainObj.id)).find((x) => x.name === local);
+  if (!m) throw new UserError('Für {domain} ist die Verwaltung nicht eingeschaltet. Ihre Agentur kann das tun.', 403, { domain });
+  if (!(await ensureManagers(domainObj, c)).includes(m.id)) throw new UserError('{email} darf die Postfächer nicht verwalten. Ihre Agentur kann das freischalten.', 403, { email });
+  return { body: { ok: true }, headers: { 'Set-Cookie': cookie(req, 'k', kundeSessions.make(domain, m.id, c.epoch || 0), 8 * 3600) } };
+}, { open: true });
+// The sign-in page shows whose it is.
+route('GET', '/api/kunde/brand', async () => ({ agencyName: settings().agencyName }), { open: true });
+route('POST', '/api/kunde/logout', async (req) => ({ body: { ok: true }, headers: { 'Set-Cookie': cookie(req, 'k', '', 0) } }), { open: true });
+route('GET', '/api/kunde', async (req) => {
+  const { domainObj, c, accountId } = req.kunde;
   const s = settings();
   const host = (await getSystem()).defaultHostname;
+  const mailboxes = await listMailboxes(domainObj.id);
   return {
     domain: domainObj.name, customerName: domainObj.description || '', agencyName: s.agencyName, webmailUrl: s.webmailUrl,
-    host, client: clientSettings(host), mailboxes: await listMailboxes(domainObj.id), maxMailboxes: meta.maxMailboxes || s.defaultMaxMailboxes,
+    host, client: clientSettings(host), mailboxes, maxMailboxes: c.maxMailboxes || s.defaultMaxMailboxes,
+    me: (mailboxes.find((m) => m.id === accountId) || {}).email || '',
   };
-}, { open: true });
-route('POST', '/api/portal/:token/mailboxes', async (req, p) => {
-  const { domainObj, meta } = await portalDomain(req, p.token);
-  const max = meta.maxMailboxes || settings().defaultMaxMailboxes;
-  if ((await listMailboxes(domainObj.id)).length >= max) throw new UserError(`Es sind schon ${max} Postfächer angelegt, mehr sind nicht vereinbart. Bitte bei Ihrer Agentur melden.`);
+}, { kunde: true });
+route('POST', '/api/kunde/mailboxes', async (req) => {
+  const { domainObj, c } = req.kunde;
+  const max = c.maxMailboxes || settings().defaultMaxMailboxes;
+  if ((await listMailboxes(domainObj.id)).length >= max) throw new UserError('Es sind schon {max} Postfächer angelegt, mehr sind nicht vereinbart. Bitte bei Ihrer Agentur melden.', 400, { max });
   const b = await readJson(req);
-  return createMailbox(domainObj, { local: b.local, displayName: b.displayName, password: b.password });
-}, { open: true });
-route('POST', '/api/portal/:token/mailboxes/:id/password', async (req, p) => {
-  const { domainObj } = await portalDomain(req, p.token);
+  return createMailbox(domainObj, { local: b.local, displayName: b.displayName, password: b.password }, langOf(req));
+}, { kunde: true });
+route('POST', '/api/kunde/mailboxes/:id/password', async (req, p) => {
+  const { domainObj, c, accountId } = req.kunde;
   const b = await readJson(req);
-  return resetPassword(domainObj, p.id, b.password);
-}, { open: true });
+  const r = await resetPassword(domainObj, p.id, b.password);
+  if (c.managers.includes(p.id)) {
+    endPortalSessions(c);
+    // Their own password: they stay signed in, everybody else who used the old one doesn't.
+    if (p.id === accountId) return { body: r, headers: { 'Set-Cookie': cookie(req, 'k', kundeSessions.make(domainObj.name, accountId, c.epoch), 8 * 3600) } };
+  }
+  return r;
+}, { kunde: true });
+route('GET', '/api/portal/:token', async () => { throw new UserError('Dieser Link gilt nicht mehr.', 410); }, { open: true });
 
 // ---------------------------------------------------------------- server
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x');
   const pathname = url.pathname;
+  const lang = langOf(req);
   try {
     if (req.method === 'GET' && !pathname.startsWith('/api/') && pathname !== '/healthz') {
       const file = pathname.slice(1);
@@ -729,17 +860,19 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, UI['index.html'], { 'Content-Type': TYPES.html, 'Content-Security-Policy': CSP });
     }
     const r = routes.find((x) => x.method === req.method && x.re.test(pathname));
-    if (!r) return send(res, 404, { error: 'Nicht gefunden.' });
-    if (!r.open && !sessions.ok(cookies(req).s)) return send(res, 401, { error: 'Bitte anmelden.' });
-    if (req.method !== 'GET' && !r.open && !/application\/json/.test(req.headers['content-type'] || '')) return send(res, 415, { error: 'JSON erwartet.' });
+    if (!r) return send(res, 404, { error: tr(lang, 'Nicht gefunden.') });
+    if (r.kunde) req.kunde = await kundeSession(req);
+    else if (!r.open && !sessions.ok(cookies(req).s)) return send(res, 401, { error: tr(lang, 'Bitte anmelden.') });
+    if (req.method !== 'GET' && !r.open && !/application\/json/.test(req.headers['content-type'] || '')) return send(res, 415, { error: tr(lang, 'JSON erwartet.') });
     const params = Object.fromEntries(Object.entries(pathname.match(r.re).groups || {}).map(([k, v]) => [k, decodeURIComponent(v)]));
     const out = await r.handler(req, params);
     if (out && out.body !== undefined && out.headers) return send(res, 200, out.body, out.headers);
+    if (out && out.stalwart && out.stalwart.error) out.stalwart.error = tr(lang, out.stalwart.error, out.stalwart.vars);
     return send(res, 200, out);
   } catch (e) {
     const status = e.status || 500;
     if (status >= 500) console.error(req.method, pathname, e);
-    return send(res, status, { error: e instanceof UserError ? e.message : 'Interner Fehler. Details stehen im Log des Panels.' });
+    return send(res, status, { error: e instanceof UserError ? tr(lang, e.message, e.vars) : tr(lang, 'Interner Fehler. Details stehen im Log des Panels.') });
   }
 });
 server.listen(CFG.port, () => console.log(`Mail-Panel auf Port ${CFG.port}, Stalwart unter ${CFG.stalwartUrl}`));

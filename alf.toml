@@ -18,13 +18,13 @@ Open ${{panel.URL}} and sign in with `PANEL_PASSWORD` (below). The mail server i
 
 ## Each new customer
 
-**+ Neuer Kunde** in the panel: the customer's domain and a first mailbox in one step. The panel then shows the four DNS records for that domain (MX, SPF, DKIM, DMARC), checks them every 20 seconds, and gives you the text with the login details to send the customer. More mailboxes: **+ Postfach** next to the customer.
+**+ New customer** (Neuer Kunde) in the panel: the customer's domain and a first mailbox in one step. The panel then shows the four DNS records for that domain (MX, SPF, DKIM, DMARC), checks them every 20 seconds, and gives you the text with the login details to send the customer. More mailboxes: **+ Mailbox** next to the customer.
 
-Each customer can also get a link of their own, where they add mailboxes and reset passwords themselves, up to a number you set.
+Customers can also manage their own mailboxes: turn on **Customer access** for a domain, and they sign in at ${{panel.URL}}/kunden with one of their mailboxes and its password. They add mailboxes up to a number you set and reset passwords, for their domain only.
 
 ## Webmail
 
-All customers sign in at ${{webmail.URL}} with their full address. For an address of your own (`webmail.your-agency.com`), add a domain to the **webmail** service and enter it in the panel under **Einstellungen**.
+All customers sign in at ${{webmail.URL}} with their full address. For addresses of your own (`webmail.your-agency.com`, `mail-admin.your-agency.com`), add them under Networking → Custom domains of the **webmail** and **panel** services and enter them in the panel under **Server**. The panel speaks German and English.
 
 > Keep `STALWART_RECOVERY_ADMIN`: the panel signs in to Stalwart with it. Stalwart's own admin is at ${{stalwart.URL}}/admin, as `admin` with the password after `admin:`.
 """
@@ -86,7 +86,7 @@ SESSION_SECRET = "generate"
 # ---------- the webmail: Bulwark, which talks to Stalwart over JMAP ----------
 
 [services.webmail]
-image = "ghcr.io/bulwarkmail/webmail:1.4"
+image = "ghcr.io/bulwarkmail/webmail:1.23"   # 1.23 needs Stalwart 1.0.3+; older Bulwark could not send on Stalwart 1.x
 port = 3000
 memory = "512MB"
 volumes = [{ name = "data", path = "/app/data", size = "1GB" }]
