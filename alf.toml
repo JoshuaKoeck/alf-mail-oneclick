@@ -1,0 +1,102 @@
+# Mail for your customers: Stalwart (mail server), Bulwark (webmail) and a small panel that does
+# Stalwart's setup for you. A web agency adds a customer's domain with one button, gets the DNS records
+# to enter (checked live) and the login details to send, without ever opening Stalwart's admin.
+# Stalwart and Bulwark are AGPL-3.0. The panel is built from the files beside this one.
+
+[template]
+name = "Mail for your customers"
+description = "Email on your customers' own domains, run by you: add a domain with one button, get the DNS records to enter (checked until they're right) and the login details to send. Stalwart as the mail server, Bulwark as the webmail, and a panel in German that does the setup. Comes with a dedicated IP ($5 a month) for port 25."
+category = "Communication"
+website = "https://stalw.art"
+after = """
+## Sign in to the panel
+
+Open ${{panel.URL}} and sign in with `PANEL_PASSWORD` (below). The mail server is already set up as `${MAIL_HOSTNAME}`; the panel walks you through the rest under **Server**:
+
+1. Find the dedicated IP: the **stalwart** service → Settings → Networking → Dedicated IP. Enter it in the panel.
+2. Add one `A` record at your agency's domain: `${MAIL_HOSTNAME}` → that IP. The panel sees it and gets the TLS certificate by itself.
+3. Ask contact@runalf.com to set the IP's reverse DNS to `${MAIL_HOSTNAME}` (the panel has a button that writes the mail). Gmail and Outlook turn mail away without it.
+
+## Each new customer
+
+**+ Neuer Kunde** in the panel: the customer's domain and a first mailbox in one step. The panel then shows the four DNS records for that domain (MX, SPF, DKIM, DMARC), checks them every 20 seconds, and gives you the text with the login details to send the customer. More mailboxes: **+ Postfach** next to the customer.
+
+Each customer can also get a link of their own, where they add mailboxes and reset passwords themselves, up to a number you set.
+
+## Webmail
+
+All customers sign in at ${{webmail.URL}} with their full address. For an address of your own (`webmail.your-agency.com`), add a domain to the **webmail** service and enter it in the panel under **Einstellungen**.
+
+> Keep `STALWART_RECOVERY_ADMIN`: the panel signs in to Stalwart with it. Stalwart's own admin is at ${{stalwart.URL}}/admin, as `admin` with the password after `admin:`.
+"""
+
+[template.inputs.MAIL_HOSTNAME]
+label = "Mail server name"
+description = "A subdomain of your agency, e.g. mail.your-agency.com. Every customer domain points its MX record here."
+required = true
+
+[template.inputs.AGENCY_NAME]
+label = "Your agency's name"
+description = "Shown in the webmail and on what your customers see."
+required = true
+
+# ---------- the mail server: Stalwart, started configured (no setup wizard) ----------
+
+[services.stalwart]
+dockerfile = "stalwart/Dockerfile"
+context = "stalwart"
+port = 8080                       # web admin and JMAP, behind Alf's HTTPS address
+memory = "1GB"
+dedicated_ip = true
+ip_ports = ["25", "465", "587", "993", "443"]   # 443: Let's Encrypt (TLS-ALPN) and mail apps' autoconfig
+health_path = "/healthz/live"
+volumes = [
+  { name = "config", path = "/etc/stalwart", size = "1GB" },
+  { name = "mail", path = "/var/lib/stalwart", size = "10GB" },
+]
+
+[services.stalwart.env]
+STALWART_PUBLIC_URL = "${{stalwart.URL}}"
+
+[services.stalwart.secrets]
+STALWART_RECOVERY_ADMIN = { generate = 32, prefix = "admin:" }
+
+# ---------- the panel: customers, domains, DNS, mailboxes ----------
+
+[services.panel]
+dockerfile = "panel/Dockerfile"
+context = "panel"
+port = 3000
+memory = "256MB"
+health_path = "/healthz"
+volumes = [{ name = "data", path = "/data", size = "1GB" }]
+
+[services.panel.env]
+STALWART_URL = "http://stalwart:8080"
+STALWART_ADMIN = "${{stalwart.STALWART_RECOVERY_ADMIN}}"
+MAIL_HOSTNAME = "${MAIL_HOSTNAME}"
+AGENCY_NAME = "${AGENCY_NAME}"
+WEBMAIL_URL = "${{webmail.URL}}"
+PANEL_URL = "${{panel.URL}}"
+
+[services.panel.secrets]
+PANEL_PASSWORD = "generate:20"
+SESSION_SECRET = "generate"
+
+# ---------- the webmail: Bulwark, which talks to Stalwart over JMAP ----------
+
+[services.webmail]
+image = "ghcr.io/bulwarkmail/webmail:1.4"
+port = 3000
+memory = "512MB"
+volumes = [{ name = "data", path = "/app/data", size = "1GB" }]
+
+[services.webmail.env]
+JMAP_SERVER_URL = "${{stalwart.URL}}"
+JMAP_INTERNAL_SERVER_URL = "http://stalwart:8080"
+APP_NAME = "${AGENCY_NAME} Webmail"
+LOGIN_COMPANY_NAME = "${AGENCY_NAME}"
+LOGIN_USERNAME_PLACEHOLDER = "name@ihre-domain.de"
+
+[services.webmail.secrets]
+SESSION_SECRET = "generate"
